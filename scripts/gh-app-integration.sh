@@ -45,7 +45,7 @@ CERT_GH_APP_LINK='https://github.com/apps/certora-run'
 CERT_GH_ACTION_LINK='https://github.com/Certora/certora-run-action'
 
 # Fetch OIDC token
-TOKEN="$(curl -sSfL --retry 3 --max-time 30 -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -r .value)"
+TOKEN="$(curl -sSfL --retry 3 --max-time 30 -G --data-urlencode "audience=https://$CERTORA_API_SUBDOMAIN.certora.com/ci/github" -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -r .value)"
 if [ -z "$TOKEN" ] || [ "$TOKEN" = "null" ]; then
   echo "::error title=Token Retrieval Failed::Could not fetch GitHub OIDC token."
   exit 1
