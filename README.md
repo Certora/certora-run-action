@@ -311,6 +311,49 @@ And finally, once the first job finishes, GH App will add and update a review wi
 
 ![GitHub PR Review](/static/reviews.png?raw=true "GitHub PR Review")
 
+## GitHub OIDC Login for Certora APIs
+
+The `oidc-login` action lets a workflow call the Certora APIs without a stored Certora API key.
+The action gets a GitHub Actions OIDC token for the Certora Data API and sets these
+environment variables for the next steps of the job:
+
+- `CERTORAKEY` - the GitHub OIDC token. The token is masked in the logs.
+- `CERTORA_GITHUB_OIDC=1` - tells `certoraRun` and `certoraMutate` to get a new token
+  when the current one expires.
+
+The repository must have the Certora GitHub App installed.
+
+```yaml
+jobs:
+  call-certora:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: Certora/certora-run-action/oidc-login@v2
+        id: certora
+        with:
+          server: production # or staging, development
+
+      - name: Call the Data API
+        run: curl -sSf -H "Authorization: Bearer $CERTORAKEY" "${{ steps.certora.outputs.api-url }}/v1/..."
+```
+
+Inputs:
+
+- `server` - The Certora server (optional): `production` (default), `staging` (or `vaas-stg`),
+  or `development` (or `vaas-dev`).
+
+Outputs:
+
+- `token` - The GitHub OIDC token.
+- `api-url` - The URL of the Certora Data API for the server, for example `https://data-api.certora.com`.
+
+The token is valid for about 5 minutes. `certoraRun` and `certoraMutate` refresh it
+themselves. For your own calls, run the action again or fetch a new token before a call
+that starts more than 5 minutes after the login step.
+
 ## Troubleshooting
 
 In case of any troubleshooting we recommend checking the logs of the workflow and using

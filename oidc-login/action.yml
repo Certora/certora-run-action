@@ -1,0 +1,67 @@
+name: Certora GitHub OIDC Login
+description: |-
+  Get a GitHub Actions OIDC token for the Certora Data API and export it as CERTORAKEY.
+  The workflow must have `permissions: id-token: write`.
+  The token is valid for about 5 minutes. Certora tools refresh it themselves, because
+  this action also sets CERTORA_GITHUB_OIDC=1. For other calls, run this action again
+  or fetch a new token right before the call.
+author: Certora
+
+inputs:
+  server:
+    required: false
+    default: production
+    description: |-
+      The Certora server: `production` (default), `staging` (or `vaas-stg`), or `development` (or `vaas-dev`).
+
+outputs:
+  token:
+    description: The GitHub OIDC token. It is masked in the logs.
+    value: ${{ steps.login.outputs.token }}
+  api-url:
+    description: The URL of the Certora Data API for the server, for example https://data-api.certora.com.
+    value: ${{ steps.login.outputs.api-url }}
+
+runs:
+  using: composite
+  steps:
+    - name: Get GitHub OIDC token
+      id: login
+      shell: bash
+      env:
+        CERTORA_SERVER: ${{ inputs.server }}
+      run: |
+        set -euo pipefail
+
+        case "$CERTORA_SERVER" in
+          production) API_SUBDOMAIN="data-api" ;;
+          staging | vaas-stg) API_SUBDOMAIN="data-api-stg" ;;
+          development | vaas-dev) API_SUBDOMAIN="data-api-dev" ;;
+          *)
+            echo "::error title=Unknown Server::The server '$CERTORA_SERVER' is not production, staging or development."
+            exit 1
+            ;;
+        esac
+        API_URL="https://$API_SUBDOMAIN.certora.com"
+
+        if [[ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" || -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]]; then
+          echo "::error title=OIDC Not Available::Give the workflow or the job 'permissions: id-token: write'."
+          exit 1
+        fi
+
+        TOKEN="$(curl -sSfL --retry 3 --max-time 30 -G --data-urlencode "audience=$API_URL/ci/github" \
+          -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -r .value)"
+        if [[ -z "$TOKEN" || "$TOKEN" == "null" ]]; then
+          echo "::error title=Token Retrieval Failed::Could not fetch the GitHub OIDC token."
+          exit 1
+        fi
+        echo "::add-mask::$TOKEN"
+
+        {
+          echo "CERTORAKEY=$TOKEN"
+          echo "CERTORA_GITHUB_OIDC=1"
+        } >> "$GITHUB_ENV"
+        {
+          echo "token=$TOKEN"
+          echo "api-url=$API_URL"
+        } >> "$GITHUB_OUTPUT"
