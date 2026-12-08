@@ -11,4 +11,4 @@ shellcheck:
 
 .PHONY: github-action-syntax
 github-action-syntax:
-	action-validator action.yml .github/**/*.yml
+	action-validator action.yml oidc-login/action.yml .github/**/*.yml
