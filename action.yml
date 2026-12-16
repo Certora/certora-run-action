@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=https://raw.githubusercontent.com/SchemaStore/schemastore/refs/heads/master/src/schemas/json/github-action.json
+# yaml-language-server: $schema=https://www.schemastore.org/github-action.json
 name: Certora Run Action
 description: |-
   Certora Run Action submits prover jobs to Certora Cloud for verification and returns a
@@ -10,9 +10,13 @@ branding:
 
 inputs:
   certora-key:
-    required: true
+    required: false
+    default: ""
     description: |-
-      The Certora key to use for the `certoraRun` command.
+      The Certora key to use for the `certoraRun` command. The input is optional. If it
+      is empty, the action authenticates with the GitHub OIDC token of the workflow. This
+      needs the Certora GitHub App on the repository, `permissions: id-token: write` and
+      certora-cli 8.22.0 or newer.
 
   cli-version:
     required: false
@@ -155,6 +159,21 @@ inputs:
     default: "false"
     description: |-
       Whether to run configurations one at a time instead of concurrently. Default is `false`.
+  max-parallel-compiles:
+    required: false
+    default: ""
+    description: |-
+      The largest number of configurations that compile at the same time on the
+      runner. The value `0` means no limit. Default is the number of CPUs of the
+      runner. If `run-serially` is `true`, the limit is 1.
+  max-parallel-submits:
+    required: false
+    default: "5"
+    description: |-
+      The largest number of configurations that submit to Certora at the same
+      time, from 1 to 20. If `wait-for-results` is `true`, each submit waits for
+      its job to finish. Default is `5`. If `run-serially` is `true`, the limit
+      is 1.
   vyper-version:
     required: false
     description: |-
@@ -199,233 +218,72 @@ inputs:
       commit with the same configurations, set a different `job-name` on each
       call and set `job-name-as-message-id` to `true`. Otherwise the calls share
       one status check.
+  wait-for-results:
+    required: false
+    default: "false"
+    description: |-
+      Whether `certoraRun` waits for the prover results (synchronous mode). We do not
+      recommend this mode, because the job runs until the prover finishes. If a rule
+      fails, the job fails. With `certora-key`, the mode needs no `id-token: write`
+      permission and no Certora Run Application. Without `certora-key`, the jobs log in
+      with GitHub OIDC, which needs both. Default is `false`.
+  github-token:
+    required: false
+    default: ${{ github.token }}
+    description: |-
+      The token for the GitHub API. The environment variable `GITHUB_TOKEN`
+      takes precedence over this input. The action needs `contents: read`. With
+      `pull-requests: write` it posts the pull request comment. Without it, the
+      action shows a warning and posts no comment. The action updates only a
+      comment that a bot wrote, so with a personal access token it creates a new
+      comment on each run.
 
 runs:
   using: "composite"
   steps:
-    - name: Verify Certora key and GitHub Token
-      shell: bash
-      run: |
-        FAILED=false
-        DOC_LINK="For more details please refer to the documentation at https://github.com/Certora/certora-run-action."
-        if [[ -z "${{ inputs.certora-key }}" ]]; then
-          MESSAGE="Please provide a valid Certora key as a secret input. $DOC_LINK"
-          echo "::error title=Certora Key is missing::$MESSAGE"
-          FAILED=true
-        fi
-
-        if [[ -z "$GITHUB_TOKEN" ]]; then
-          MESSAGE="Please provide a valid GitHub token as an environment variable. $DOC_LINK"
-          echo "::error title=GitHub Token is missing::$MESSAGE"
-          FAILED=true
-        fi
-
-        if [[ "${{ inputs.ecosystem }}" == "evm" && -z "${{ inputs.solc-versions }}" ]]; then
-          MESSAGE="Please provide a valid list of Solidity versions when using 'evm' ecosystem. $DOC_LINK"
-          echo "::error title=Solidity Versions are missing::$MESSAGE"
-          FAILED=true
-        fi
-
-        if [[ "$FAILED" == "true" ]]; then
-          exit 1
-        fi
-    - name: Fetch Relevant Commit SHA for the Event
-      shell: bash
-      run: |
-        COMMIT_SHA=""
-        PR_NUMBER=""
-        if [[ "${{ github.event_name }}" == "pull_request" ]]; then
-          COMMIT_SHA="${{ github.event.pull_request.head.sha }}"
-          PR_NUMBER="${{ github.event.pull_request.number }}"
-        elif [[ "${{ github.event_name }}" == "push" ]]; then
-          COMMIT_SHA="${{ github.sha }}"
-        elif [[ "${{ github.event_name }}" == "workflow_run" ]]; then
-          COMMIT_SHA="${{ github.event.workflow_run.head_commit.id }}"
-        elif [[ "${{ github.event_name }}" == "commit_comment" ]]; then
-          COMMIT_SHA="${{ github.event.comment.commit_id }}"
-        elif [[ "${{ github.event_name }}" == "issue_comment" ]]; then
-          # issue_comment fires for both issues and PR comments, and its payload has no
-          # comment.commit_id -- that field is commit_comment-only. For a comment on a
-          # PR the issue number IS the PR number, so resolve the head SHA from it. The
-          # issue.pull_request key is present only for PRs; ff_merge.yml already gates
-          # on the same idiom.
-          if [[ -n "${{ github.event.issue.pull_request.url }}" ]]; then
-            PR_NUMBER="${{ github.event.issue.number }}"
-            PR_JSON="$(curl -sSfL --retry 3 --max-time 30 \
-              -H "Accept: application/vnd.github+json" \
-              -H "Authorization: Bearer ${GITHUB_TOKEN}" \
-              -H "X-GitHub-Api-Version: 2022-11-28" \
-              "https://api.github.com/repos/${{ github.repository }}/pulls/${PR_NUMBER}")" || {
-              echo "::error title=PR lookup failed::Could not fetch pull request #${PR_NUMBER} from ${{ github.repository }}. Check the GITHUB_TOKEN and the job's pull-requests permission."
-              exit 1
-            }
-            COMMIT_SHA="$(jq -r '.head.sha' <<<"$PR_JSON")"
-          else
-            echo "::error title=Not a pull request::issue_comment was raised on an issue, not a pull request, so there is no commit to verify."
-            exit 1
-          fi
-        elif [[ "${{ github.event_name }}" == "pull_request_review" ]]; then
-          COMMIT_SHA="${{ github.event.review.commit_id }}"
-          PR_NUMBER="${{ github.event.pull_request.number }}"
-        elif [[ "${{ github.event_name }}" == "pull_request_review_comment" ]]; then
-          COMMIT_SHA="${{ github.event.comment.commit_id }}"
-          PR_NUMBER="${{ github.event.pull_request.number }}"
-        else
-          COMMIT_SHA="$(git rev-parse HEAD)"
-        fi
-
-        if [[ -z "$COMMIT_SHA" || "$COMMIT_SHA" == "null" ]]; then
-          echo "::error title=Commit SHA not resolved::Could not determine the commit to report against for event '${{ github.event_name }}'."
-          exit 1
-        fi
-
-        echo "COMMIT_SHA=${COMMIT_SHA}" >> "$GITHUB_ENV"
-        echo "SHORT_COMMIT_SHA=${COMMIT_SHA:0:12}" >> "$GITHUB_ENV"
-        echo "CERTORA_PR_NUMBER=${PR_NUMBER}" >> "$GITHUB_ENV"
-
-    - name: Setup ENV & Variables
-      shell: bash
-      id: setup-env
-      run: |
-        GROUP_ID="$(cat /proc/sys/kernel/random/uuid)"
-        echo "GROUP_ID=$GROUP_ID" >> $GITHUB_ENV
-        echo "group_id=$GROUP_ID" >> $GITHUB_OUTPUT
-
-        CERTORA_LOG_DIR="/tmp/certora-logs/$GROUP_ID"
-        mkdir -p "$CERTORA_LOG_DIR"
-        echo "CERTORA_LOG_DIR=$CERTORA_LOG_DIR" >> "$GITHUB_ENV"
-
-        echo "MESSAGE_SUFFIX=GH:${{ github.repository }}/${SHORT_COMMIT_SHA}" >> "$GITHUB_ENV"
-        echo "short_sha=${SHORT_COMMIT_SHA}" >> "$GITHUB_OUTPUT"
-
-        mkdir -p /opt/solc-bin
-        echo "/opt/solc-bin/" >> $GITHUB_PATH
-
-        echo "${{ inputs.cli-version }}-${{ inputs.cli-release }}" > .certora-cache-key
-
-        CERTORA_REPORT_FILE="/tmp/certora-logs/REPORT-${GROUP_ID}.md"
-        echo "CERTORA_REPORT_FILE=$CERTORA_REPORT_FILE" >> "$GITHUB_ENV"
-        echo "report_file=$CERTORA_REPORT_FILE" >> "$GITHUB_OUTPUT"
-
-        CERTORA_SUBDOMAIN="prover"
-        CERTORA_API_SUBDOMAIN="data-api"
-        CERTORA_APP_SUBDOMAIN="app"
-        if [[ "${{ inputs.server }}" == "vaas-dev" || "${{ inputs.server }}" == "development" ]]; then
-          CERTORA_SUBDOMAIN="vaas-dev"
-          CERTORA_API_SUBDOMAIN="data-api-dev"
-          CERTORA_APP_SUBDOMAIN="dev-app"
-        elif [[ "${{ inputs.server }}" == "staging" || "${{ inputs.server }}" == "vaas-stg" ]]; then
-          CERTORA_SUBDOMAIN="vaas-stg"
-          CERTORA_API_SUBDOMAIN="data-api-stg"
-          CERTORA_APP_SUBDOMAIN="dev-app"
-        fi
-
-        TARGET_URL="https://$CERTORA_SUBDOMAIN.certora.com"
-
-        # A Certora API key has 69 characters. A legacy key has 32 or 40 hex characters.
-        # An API key gets a link to the app job list for this group. A legacy key gets the legacy link.
-        # The pattern is the same as API_KEY_RE in the Certora CLI.
-        if [[ "$CERTORA_KEY_INPUT" =~ ^[A-Za-z0-9_-]{69}$ ]]; then
-          TARGET_URL="https://$CERTORA_APP_SUBDOMAIN.certora.com/orgs/default/jobs?group=$GROUP_ID&scope=everyone&range=all"
-        elif [[ "${{ github.event.repository.private }}" == "true" ]]; then
-          # Private repository
-          TARGET_URL="$TARGET_URL?text=$SHORT_COMMIT_SHA&allUsers=true&groupIds=$GROUP_ID"
-        else
-          # Public repository
-          TARGET_URL="$TARGET_URL/v1/github-app/$GROUP_ID/jobs"
-        fi
-        echo "TARGET_URL=$TARGET_URL" >> "$GITHUB_ENV"
-        echo "target_url=$TARGET_URL" >> "$GITHUB_OUTPUT"
-
-        echo "solc_cache_key=$(md5sum <<< "'${{ inputs.solc-versions }}'" | awk '{ print $1 }')" >> "$GITHUB_OUTPUT"
-
-        # Remove leading spaces, trailing spaces, comments, and empty lines
-        CERTORA_CONFIGURATIONS_FILE="/tmp/certora-logs/REPORT-${GROUP_ID}-configurations"
-        sed -r 's/^\s+//; s/\s+$//; /^[[:blank:]]*#/d; s/^#.*//; /^\s*$/d' <<< "$CERTORA_RAW_CONFIGURATIONS" | sort -u > "$CERTORA_CONFIGURATIONS_FILE"
-
-        if [[ "$CERTORA_JOB_NAME_AS_MESSAGE_ID" == "true" ]]; then
-          CERTORA_CONFIGURATIONS_HASH="$(md5sum <<< "$CERTORA_JOB_NAME" | awk '{ print $1 }')"
-        else
-          CERTORA_CONFIGURATIONS_HASH="$(md5sum < "$CERTORA_CONFIGURATIONS_FILE" | awk '{ print $1 }')"
-        fi
-
-        echo "CERTORA_ACTION_REF=$CERTORA_ACTION_REF" >> "$GITHUB_ENV"
-        echo "CERTORA_SUBDOMAIN=$CERTORA_SUBDOMAIN" >> "$GITHUB_ENV"
-        echo "certora_subdomain=$CERTORA_SUBDOMAIN" >> "$GITHUB_OUTPUT"
-        echo "CERTORA_API_SUBDOMAIN=$CERTORA_API_SUBDOMAIN" >> "$GITHUB_ENV"
-        echo "CERTORA_CONFIGURATIONS_FILE=$CERTORA_CONFIGURATIONS_FILE" >> "$GITHUB_ENV"
-        echo "CERTORA_CONFIGURATIONS_HASH=$CERTORA_CONFIGURATIONS_HASH" >> "$GITHUB_ENV"
-        echo "certora_configurations_file=$CERTORA_CONFIGURATIONS_FILE" >> "$GITHUB_OUTPUT"
-        echo "certora_configurations_hash=$CERTORA_CONFIGURATIONS_HASH" >> "$GITHUB_OUTPUT"
-      env:
-        CERTORA_ACTION_REF: ${{ github.action_ref }}
-        CERTORA_RAW_CONFIGURATIONS: "${{ inputs.configurations }}"
-        CERTORA_JOB_NAME_AS_MESSAGE_ID: "${{ inputs.job-name-as-message-id }}"
-        CERTORA_JOB_NAME: "${{ inputs.job-name }}"
-        CERTORA_KEY_INPUT: "${{ inputs.certora-key }}"
-
     - name: Install uv
-      uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      id: uv
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
+        working-directory: ${{ github.action_path }}
+        # The pin is for the action runtime only. It does not limit the uv of a developer.
+        version: "0.13.13"
         enable-cache: true
-        cache-dependency-glob: .certora-cache-key
-
-    - name: Install certora-cli
-      shell: bash
-      run: |
-        if [ '${{ inputs.cli-release }}' == 'stable' ]; then
-          CERT_CLI_PACKAGE="certora-cli"
-        elif [ '${{ inputs.cli-release }}' == 'beta' ]; then
-          echo "::warning title=Beta CLI Release::Using the beta version of certora-cli. This is not recommended for production use!"
-          CERT_CLI_PACKAGE="certora-cli-beta"
-        elif [ '${{ inputs.cli-release }}' == 'alpha' ]; then
-          echo "::warning title=Alpha CLI Release::Using the alpha version of certora-cli. This is not recommended for production use!"
-          CERT_CLI_PACKAGE="certora-cli-alpha-master"
-        else
-          echo "::warning title=Custom CLI Release::Using a custom branch for certora-cli is not recommended. Ensure you know what you are doing!"
-          CERT_CLI_PACKAGE="certora-cli-${{ inputs.cli-release }}"
-        fi
-        CERT_CLI_PACKAGE="${CERT_CLI_PACKAGE}${CERT_CLI_VERSION:+==$CERT_CLI_VERSION}"
-        echo "CERT_CLI_PACKAGE=$CERT_CLI_PACKAGE" >> $GITHUB_ENV
-        echo "Using version $CERT_CLI_PACKAGE"
-        uv tool install "$CERT_CLI_PACKAGE"
-        uv tool list
+        cache-python: true
+        cache-dependency-glob: uv.lock
+        cache-suffix: ${{ inputs.cli-version }}-${{ inputs.cli-release }}
       env:
-        CERT_CLI_VERSION: ${{ inputs.cli-version }}
+        # Keep uv off the `PATH` of the steps of the user.
+        UV_NO_MODIFY_PATH: "1"
 
-    - name: Install Vyper
-      if: ${{ inputs.vyper-version }}
+    # Users pin the action by commit SHA, and Dependabot does not alert on SHA
+    # pins. This check reads the OSV database on every run, so an old release
+    # still tells its users about a vulnerability found after the release. It
+    # only warns and never stops the run.
+    - name: Check the action dependencies for known vulnerabilities
       shell: bash
+      working-directory: ${{ github.action_path }}
       run: |
-        if [ '${{ inputs.vyper-version }}' == 'latest' ]; then
-          VYPER_PACKAGE="vyper"
-        else
-          VYPER_PACKAGE="vyper==${{ inputs.vyper-version }}"
+        rc=0
+        "$UV_PATH" audit --frozen --no-dev --preview-features audit || rc=$?
+        # uv audit exits 1 when it finds a vulnerability, 2 when it cannot check.
+        if [[ $rc -eq 1 ]]; then
+          echo "::warning title=Certora Run Action::This version of the action uses Python packages with known vulnerabilities. See the log of the step 'Check the action dependencies for known vulnerabilities', and update the action to the latest release."
+        elif [[ $rc -ne 0 ]]; then
+          echo "::notice title=Certora Run Action::The action could not check its Python packages for known vulnerabilities (uv audit exit code $rc)."
         fi
-        echo "Installing Vyper version: $VYPER_PACKAGE"
-        uv tool install "$VYPER_PACKAGE"
-        uv tool list
-        vyper --version
+        exit 0
+      env:
+        UV_PATH: ${{ steps.uv.outputs.uv-path }}
 
     - name: Cache Solidity Binaries
       if: ${{ inputs.solc-versions }}
-      id: solc-cache
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: /opt/solc-bin
-        key: solc-bin-${{ steps.setup-env.outputs.solc_cache_key }}
+        path: ${{ runner.temp }}/certora-solc
+        key: solc-bin-${{ runner.os }}-${{ runner.arch }}-${{ inputs.solc-versions }}
         restore-keys: |
-          solc-bin
-
-    - name: Download Solidity Binaries
-      if: ${{ inputs.solc-versions }}
-      shell: bash
-      run: |
-        bash ${{ github.action_path }}/scripts/solc-download.sh \
-          "${{ inputs.solc-remove-version-prefix }}" \
-          "${{ inputs.solc-versions }}"
-      env:
-        DEBUG_LEVEL: "${{ inputs.debug-level }}"
+          solc-bin-${{ runner.os }}-${{ runner.arch }}-
 
     - name: Install Java
       if: ${{ inputs.install-java == 'true' }}
@@ -445,71 +303,45 @@ runs:
         certora-sbf-options: ${{ inputs.certora-sbf-options }}
 
     - name: Certora Run
-      id: certora-run
+      id: run
       working-directory: ${{ inputs.working-directory }}
       shell: bash
       run: |
-        RUN_CERTORA="${{ github.action_path }}/scripts/run-certora.sh"
-        GH_APP_INTEGRATION="${{ github.action_path }}/scripts/gh-app-integration.sh"
-
-        if [[ "$CERTORA_COMPILATION_STEPS_ONLY" == "false" ]]; then
-          CERTORA_COMPILATION_STEPS_ONLY=true bash "$RUN_CERTORA" && \
-          bash "$GH_APP_INTEGRATION" && \
-          CERTORA_COMPILATION_STEPS_ONLY=false bash "$RUN_CERTORA"
-        else
-          bash "$RUN_CERTORA"
-        fi
+        PATH="$(dirname "$UV_PATH"):$PATH"
+        uv run --project "$GITHUB_ACTION_PATH" --frozen --no-dev certora-run-action run
       env:
-        CERTORA_SERVER: "${{ inputs.server }}"
-        CERTORAKEY: "${{ inputs.certora-key }}"
-        CERTORA_JOB_NAME: "${{ inputs.job-name }}"
-        CERTORA_COMPILATION_STEPS_ONLY: "${{ inputs.compilation-steps-only }}"
-        CERTORA_ECOSYSTEM: "${{ inputs.ecosystem }}"
-        DEBUG_LEVEL: "${{ inputs.debug-level }}"
-        CERTORA_USE_HARD_LINKS: "${{ inputs.use-hard-links }}"
-        CERTORA_USE_WORKSPACE_DIR: "${{ inputs.use-workspace-dir }}"
-        CERTORA_RUN_SERIALLY: "${{ inputs.run-serially }}"
-        CERTORA_REPLACE_COMMENTS: "${{ inputs.replace-comments }}"
-        CERTORA_GH_REVIEW: "${{ inputs.gh-review }}"
-        CERTORA_GH_REVIEW_JOBS: "${{ inputs.gh-review-jobs }}"
-        CERTORA_AUTO_RERUN_TIMEOUTS: "${{ inputs.auto-rerun-timeouts }}"
-        CERTORA_STABLE_STATUS_NAME: "${{ inputs.stable-status-name }}"
-
-    # The backend builds the same status name (status_context in cert_data.gh_app).
-    - name: Add GH Status
-      if: ${{ steps.certora-run.outputs.total_jobs > 0}}
-      shell: bash
-      run: |
-        curl -sSfL --retry 3 --max-time 30 \
-          -X POST \
-          -H "Accept: application/vnd.github+json" \
-          -H "Authorization: Bearer ${GITHUB_TOKEN}" \
-          -H "X-GitHub-Api-Version: 2022-11-28" \
-          "https://api.github.com/repos/${{ github.repository }}/statuses/$COMMIT_SHA" \
-          -d '{
-            "state":"pending",
-            "target_url":"${{ steps.setup-env.outputs.target_url }}",
-            "description":"0/${{ steps.certora-run.outputs.total_jobs }} jobs finished.",
-            "context":"certora-run/${{ inputs.stable-status-name == 'true' && steps.setup-env.outputs.certora_configurations_hash || steps.setup-env.outputs.group_id }}"
-          }'
+        UV_PATH: ${{ steps.uv.outputs.uv-path }}
+        UV_PYTHON_PREFERENCE: only-managed
+        INPUT_CERTORA_KEY: ${{ inputs.certora-key }}
+        INPUT_CLI_VERSION: ${{ inputs.cli-version }}
+        INPUT_CLI_RELEASE: ${{ inputs.cli-release }}
+        INPUT_CONFIGURATIONS: ${{ inputs.configurations }}
+        INPUT_ECOSYSTEM: ${{ inputs.ecosystem }}
+        INPUT_SOLC_VERSIONS: ${{ inputs.solc-versions }}
+        INPUT_SOLC_REMOVE_VERSION_PREFIX: ${{ inputs.solc-remove-version-prefix }}
+        INPUT_SERVER: ${{ inputs.server }}
+        INPUT_JOB_NAME: ${{ inputs.job-name }}
+        INPUT_COMPILATION_STEPS_ONLY: ${{ inputs.compilation-steps-only }}
+        INPUT_COMMENT_FAIL_ONLY: ${{ inputs.comment-fail-only }}
+        INPUT_REPLACE_COMMENTS: ${{ inputs.replace-comments }}
+        INPUT_DEBUG_LEVEL: ${{ inputs.debug-level }}
+        INPUT_USE_HARD_LINKS: ${{ inputs.use-hard-links }}
+        INPUT_USE_WORKSPACE_DIR: ${{ inputs.use-workspace-dir }}
+        INPUT_RUN_SERIALLY: ${{ inputs.run-serially }}
+        INPUT_MAX_PARALLEL_COMPILES: ${{ inputs.max-parallel-compiles }}
+        INPUT_MAX_PARALLEL_SUBMITS: ${{ inputs.max-parallel-submits }}
+        INPUT_VYPER_VERSION: ${{ inputs.vyper-version }}
+        INPUT_GH_REVIEW: ${{ inputs.gh-review }}
+        INPUT_GH_REVIEW_JOBS: ${{ inputs.gh-review-jobs }}
+        INPUT_AUTO_RERUN_TIMEOUTS: ${{ inputs.auto-rerun-timeouts }}
+        INPUT_JOB_NAME_AS_MESSAGE_ID: ${{ inputs.job-name-as-message-id }}
+        INPUT_STABLE_STATUS_NAME: ${{ inputs.stable-status-name }}
+        INPUT_WAIT_FOR_RESULTS: ${{ inputs.wait-for-results }}
+        INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
 
     - name: Upload Logs
+      if: always()
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-      id: upload-logs
-      if: always()
       with:
-        name: certora-run-logs-${{ steps.setup-env.outputs.group_id }}-${{ github.run_id }}
-        path: /tmp/certora-logs/*
-
-    - name: Add Summary To Report
-      if: always()
-      shell: bash
-      run: |
-        echo "[Download Logs](${{ steps.upload-logs.outputs.artifact-url }})" >> "${{ steps.setup-env.outputs.report_file }}"
-
-    - name: Add report comment
-      if: ${{ (failure() || inputs.comment-fail-only == 'false') && (steps.certora-run.outputs.total_jobs > 0 || steps.certora-run.outputs.failed_jobs > 0) }}
-      uses: mshick/add-pr-comment@ec328af66588ab8f77cdeb2c264f14aba45bbf59 # v3.12.0
-      with:
-        message-id: ${{ inputs.replace-comments == 'true' && steps.setup-env.outputs.certora_configurations_hash || steps.setup-env.outputs.group_id }}
-        message-path: ${{ steps.setup-env.outputs.report_file }}
+        name: certora-run-logs-${{ steps.run.outputs.group_id }}-${{ github.run_id }}
+        path: ${{ runner.temp }}/certora-logs/*

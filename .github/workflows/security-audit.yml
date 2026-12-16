@@ -1,0 +1,95 @@
+name: Security audit
+
+# Checks the runtime dependencies of `main` and of the latest release against
+# the OSV vulnerability database every day. Users pin the action by commit SHA,
+# so a release keeps its `uv.lock` after `main` moves on, and the latest release
+# must be checked too.
+
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: security-audit
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+
+      - name: Audit main and the latest release
+        id: audit
+        shell: bash
+        run: |
+          set -uo pipefail
+          refs=("$GITHUB_REF_NAME")
+          latest="$(git tag --list 'v*' --sort=-v:refname | head -n 1)"
+          if [[ -n "$latest" ]]; then
+            refs+=("$latest")
+          fi
+
+          found=false
+          failed=false
+          report="$RUNNER_TEMP/audit-report.md"
+          echo "The daily audit found known vulnerabilities in the runtime dependencies of the action." > "$report"
+          echo "Workflow run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" >> "$report"
+
+          for ref in "${refs[@]}"; do
+            git checkout --quiet "$ref"
+            # --frozen: audit the lock as users install it. --no-dev: users do not install dev tools.
+            uv audit --frozen --no-dev --preview-features audit > "$RUNNER_TEMP/out.txt" 2>&1
+            rc=$?
+            cat "$RUNNER_TEMP/out.txt"
+            # uv audit exits 0 when it finds nothing, 1 when it finds a vulnerability, 2 on an error.
+            if [[ $rc -eq 1 ]]; then
+              found=true
+              { echo; echo "## \`$ref\`"; echo; echo '```'; cat "$RUNNER_TEMP/out.txt"; echo '```'; } >> "$report"
+            elif [[ $rc -ne 0 ]]; then
+              failed=true
+              echo "::error::uv audit could not check $ref (exit code $rc)."
+            fi
+          done
+
+          echo "found=$found" >> "$GITHUB_OUTPUT"
+          echo "report=$report" >> "$GITHUB_OUTPUT"
+          if [[ $failed == true ]]; then
+            exit 1
+          fi
+
+      - name: Open or update the security issue
+        if: ${{ !cancelled() && steps.audit.outputs.found == 'true' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPORT: ${{ steps.audit.outputs.report }}
+        run: |
+          set -euo pipefail
+          title="Security audit: vulnerable dependencies"
+          gh label create security-audit --repo "$GITHUB_REPOSITORY" --color B60205 \
+            --description "Found by the daily security audit" --force
+          number="$(gh issue list --repo "$GITHUB_REPOSITORY" --label security-audit --state open \
+            --json number --jq '.[0].number // empty')"
+          if [[ -n "$number" ]]; then
+            # Update the open issue in place. One open issue, no daily comments.
+            gh issue edit "$number" --repo "$GITHUB_REPOSITORY" --body-file "$REPORT"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" \
+              --label security-audit --body-file "$REPORT"
+          fi
+
+      - name: Fail the run on findings
+        if: ${{ !cancelled() && steps.audit.outputs.found == 'true' }}
+        run: exit 1

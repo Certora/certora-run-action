@@ -1,0 +1,209 @@
+[project]
+name = "certora-run-action"
+# The action is pinned by its Git ref, and GitHub checks out an action
+# without `.git`, so the version cannot come from Git.
+version = "2.11.0"
+description = "GitHub Action that runs the Certora Prover on the configurations of a repository."
+authors = [
+  { name = "Ondrej Kurak", email = "ondrej@certora.com" },
+]
+requires-python = ">=3.14, <3.15"
+readme = "README.md"
+license = "BSD-4-Clause"
+license-files = ["LICENSE"]
+# Keep this list short. Each new runtime library is a supply-chain risk for every user.
+dependencies = [
+    "httpx2>=2.18.1",
+    "pydantic>=2.14.4",
+    "pydantic-settings>=2.16.4",
+    "stamina>=26.2.0",
+    "structlog>=26.1.0",
+]
+
+[project.scripts]
+certora-run-action = "certora_run_action.cli:main"
+
+[dependency-groups]
+dev = [
+  "ruff>=0.6.0",
+  "mypy>=1.11.0",
+  "pyright>=1.1.0",
+  "pytest>=9.0.0",
+  "pytest-cov>=5.0.0",
+  "pytest-instafail>=0.5.0",
+  "pytest-timeout>=2.3.1",
+  "pytest-xdist>=3.0.0",
+  "pytest-mock>=3.0.0",
+  "slotscheck>=0.17.0",
+  "codespell>=2.4.0",
+  "pydoclint>=0.11.1",
+  "prek>=0.3.9",
+  "zizmor>=1.33.1",
+]
+
+[tool.uv]
+# Supply-chain cooldown: the resolver ignores files uploaded in the last 7 days.
+# Keep it equal to `cooldown.default-days` in `.github/dependabot.yml`. To take
+# a fresh security fix, add the package to `exclude-newer-package`.
+exclude-newer = "7 days"
+
+[tool.ruff]
+target-version = "py314"
+src = ["src"]
+# Inputs of the end-to-end tests in `.github/workflows/main.yml`, not code of the action.
+extend-exclude = ["tests/evm", "tests/solana", "tests/sui", "tests/soroban"]
+
+[tool.ruff.lint]
+# Enable every rule, then switch off only the rules below. Each one has a
+# reason. Add a new entry only with a reason comment.
+select = ["ALL"]
+ignore = [
+  # Security (flake8-bandit)
+  "S101",    # assert: pytest needs it, and src code uses it to narrow types.
+  "S310",    # urllib.urlopen scheme audit: flags every call, even with a fixed https URL.
+  # Conflicts with `ruff format`. The ruff docs say to disable these two.
+  "ISC001",  # implicit string concatenation on one line
+  "COM812",  # missing trailing comma
+  # Docstrings: functions and methods must have one (pydoclint checks them).
+  # Module, class and package docstrings are optional; the name usually says enough.
+  "D100",    # module docstring
+  "D101",    # class docstring
+  "D104",    # package (__init__.py) docstring
+  # Line length: `ruff format` wraps code. It cannot break long strings or URLs.
+  "E501",
+  # TODO comments: allowed without an author, an issue link or a CI failure.
+  "TD002",   # TODO without author
+  "TD003",   # TODO without issue link
+  "FIX002",  # line contains TODO
+  # Imports inside functions: used to break import cycles.
+  "PLC0415",
+  # Small file work runs directly in the event loop by design. Only the workspace
+  # copy and its delete use a thread.
+  "ASYNC240",
+  # Copyright header: the LICENSE file covers all files, so no file has its own header.
+  "CPY001",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"src/certora_run_action/gha.py" = [
+  "T201",     # print: the GitHub runner reads the annotation from stdout.
+]
+"tests/**" = [
+  "D103",     # test functions: the test name is the documentation.
+  "PLR2004",  # magic values: literal expected values in asserts are clearer.
+]
+
+[tool.ruff.lint.flake8-type-checking]
+# Pydantic evaluates the annotations of these classes at runtime, so their
+# imports (for example `pathlib.Path`) must stay real imports.
+runtime-evaluated-base-classes = [
+    "pydantic.BaseModel",
+    "pydantic_settings.BaseSettings",
+    "certora_run_action.models.Model",
+]
+
+[tool.ruff.lint.pyupgrade]
+# Do not rewrite annotations that Pydantic evaluates at runtime (UP006/UP007).
+keep-runtime-typing = true
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.isort]
+combine-as-imports = true
+known-first-party = ["certora_run_action"]
+
+[tool.ruff.lint.pylint]
+# Default is 5. Settings-driven constructors and CLI commands often take more.
+max-args = 10
+
+[tool.ruff.lint.mccabe]
+# Default is 10. Raised to 20 so one dispatch function does not need splitting.
+max-complexity = 20
+
+[tool.ruff.format]
+line-ending = "lf"
+
+[tool.mypy]
+# Close to `strict = true`. Two settings are relaxed on purpose:
+#   ignore_missing_imports = true: a third-party package with no type stubs
+#     is treated as Any instead of failing the build. pyright still reports it.
+#   disallow_any_generics = false: bare `list` / `dict` are allowed in
+#     annotations, so code does not need `list[Any]` everywhere.
+ignore_missing_imports = true
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+no_implicit_optional = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+strict_equality = true
+disallow_any_generics = false
+warn_unreachable = true
+sqlite_cache = true
+disallow_untyped_decorators = true
+implicit_reexport = false
+warn_return_any = true
+warn_unused_configs = true
+python_version = "3.14"
+exclude = '''(?x)(
+^build/
+|^dist/
+|^.venv/
+|^node_modules/
+)'''
+plugins = ['pydantic.mypy']
+
+[tool.pyright]
+# Default "standard" mode, no rules disabled. pyright also checks tests/,
+# mypy checks only src/.
+include = ["src", "tests"]
+# Inputs of the end-to-end tests, not code of the action.
+exclude = ["tests/evm", "tests/solana", "tests/sui", "tests/soroban"]
+
+[tool.pytest.ini_options]
+testpaths = ["./tests"]
+log_cli = true
+log_cli_level = "INFO"
+addopts = "--instafail --import-mode=importlib --junitxml=.coverage-junitxml.xml --cov-report=term-missing:skip-covered --cov-report xml:.coverage.xml --cov=certora_run_action"
+
+[tool.slotscheck]
+strict-imports = false
+
+[tool.codespell]
+skip = "./tests/evm,./tests/solana,./tests/sui,./tests/soroban,./package-lock.json,uv.lock,./.venv,./.git,./node_modules,./dist,./build,./tmp,./docs,./.coverage*,*.lock,*.log,*.min.js,*.min.css,*.map,*.svg"
+ignore-words-list = "certora,mypy,pyproject,pyright,prek,pydoclint"
+
+[tool.pydoclint]
+# Google style, matching [tool.ruff.lint.pydocstyle]. Types live in the
+# signature (mypy and pyright enforce them), so docstrings must not repeat them.
+style = "google"
+# Inputs of the end-to-end tests, not code of the action.
+exclude = "tests/(evm|solana|sui|soroban)/"
+arg-type-hints-in-docstring = false
+check-return-types = false
+check-yield-types = false
+# Off: DOC502 and DOC503 reject a `Raises` entry for an error that a called
+# function raises, for example `ApiError` from `send()`. pydoclint has no option
+# to turn off only those two codes, so this also turns off DOC501.
+skip-checking-raises = true
+
+[tool.coverage.run]
+branch = true
+omit = ["tests/*"]
+
+[tool.coverage.report]
+exclude_lines = [
+  'if TYPE_CHECKING:',
+  'pragma: no cover',
+  "if __name__ == .__main__.:",
+  'def __repr__',
+  'raise NotImplementedError',
+  '@(abc\.)?abstractmethod',
+]
+show_missing = true
+
+[build-system]
+# Keep the range in step with the uv version in `action.yml`, so the uv of the
+# action builds the package with its own backend.
+requires = ["uv_build>=0.13.13,<0.14"]
+build-backend = "uv_build"

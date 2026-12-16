@@ -14,30 +14,42 @@ on:
 
 permissions:
   contents: read
-  statuses: write
-  pull-requests: write
-  id-token: write
-
-env:
-  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
 jobs:
-  syntax-check:
-    runs-on: ubuntu-latest
+  # Lint, unit tests and the dependency audit of the Python package.
+  check:
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install Nix
-        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      - run: uv sync --frozen
+      - name: Lint (prek)
+        run: make pre-commit
+        env:
+          # zizmor runs its online audits (for example known-vulnerable actions) only with a token.
+          GH_TOKEN: ${{ github.token }}
       - name: Tests
-        run: nix develop --impure --command make check
+        if: success() || failure()
+        run: make test
+      - name: Security audit
+        if: success() || failure()
+        run: make sec-check
+
+  # The jobs below run the action against Certora servers.
 
   fail_to_start:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      id-token: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
       - run: npm install
       - name: Fail to Start
         uses: ./
@@ -64,11 +76,18 @@ jobs:
           echo "Fail to Start job did not fail"
           exit 1
 
+  # No certora-key: the prover jobs log in with GitHub OIDC (certora-cli 8.22.0 or newer).
   violated_rules:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      id-token: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
       - run: npm install
       - name: Violated Rules
         uses: ./
@@ -82,40 +101,19 @@ jobs:
           job-name: "Violated Rules"
           server: "production"
           debug-level: 3
-          certora-key: ${{ secrets.CERTORAKEY }}
 
-  violated_rules_hide_review:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-      - run: npm install
-      - name: Violated Rules
-        uses: ./
-        with:
-          configurations: |-
-            tests/evm/conf-verified.conf
-            tests/evm/conf-violations.conf --rule invertible
-            tests/evm/conf-verified.conf --method "counter()"
-            tests/evm/conf-verified.conf --rule monotone --method "counter()"
-            tests/evm/conf-violations.conf
-          solc-versions: 0.7.6 0.8.1
-          job-name: "Violated Rules"
-          server: "production"
-          debug-level: 3
-          certora-key: ${{ secrets.CERTORAKEY }}
-
+  # No certora-key: the prover jobs log in with GitHub OIDC (certora-cli 8.22.0 or newer).
   verified_rules:
-    # The runner images differ in where /tmp lives: on ubuntu-26.04 it is a separate
-    # filesystem from the workspace. ubuntu-latest follows whichever image GitHub maps it to.
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [ubuntu-latest, ubuntu-24.04, ubuntu-26.04]
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      id-token: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
       - run: npm install
       - name: Verified Rules
         uses: ./
@@ -129,13 +127,19 @@ jobs:
           job-name: "Verified Rules"
           server: "vaas-dev"
           debug-level: 3
-          certora-key: ${{ secrets.CERTORAKEY }}
 
+  # No certora-key: the prover jobs log in with GitHub OIDC (certora-cli 8.22.0 or newer).
   verified_rules_hide_review:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      id-token: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
       - run: npm install
       - name: Verified Rules
         uses: ./
@@ -148,16 +152,21 @@ jobs:
           job-name: "Verified Rules without review"
           server: "vaas-dev"
           debug-level: 3
-          certora-key: ${{ secrets.CERTORAKEY_EXTERNAL }}
           gh-review: "failure"
           gh-review-jobs: "failed"
           stable-status-name: "true"
 
   auto_timeouter_test:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      id-token: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
       - run: npm install
       - name: Auto Timeouter Test
         uses: ./
@@ -176,8 +185,14 @@ jobs:
 
   solana-violated-rules:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      id-token: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - name: Solana Violated Rules
         uses: ./
         with:
@@ -193,8 +208,14 @@ jobs:
 
   sui-verified-rules:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      id-token: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - name: Get Sui CLI
         run: |
           sui_cli_version="testnet-v1.60.0"
@@ -203,8 +224,7 @@ jobs:
 
           mkdir -p "$sui_bin_path"
           curl -LO  "https://github.com/MystenLabs/sui/releases/download/$sui_cli_version/sui-$sui_cli_version-$sui_cli_os.tgz"
-          tar -xzf sui-$sui_cli_version-$sui_cli_os.tgz -C "$sui_bin_path" ./sui
-          export PATH="$sui_bin_path:$PATH"
+          tar -xzf "sui-$sui_cli_version-$sui_cli_os.tgz" -C "$sui_bin_path" ./sui
       - name: Sui Verified Rules
         uses: ./
         with:
@@ -213,16 +233,22 @@ jobs:
           cli-release: beta
           configurations: |-
             Hello.conf
-          job-name: "Sui Violated Rules"
+          job-name: "Sui Verified Rules"
           server: "staging"
           debug-level: 3
           certora-key: ${{ secrets.CERTORAKEY }}
 
   soroban-verified-rules:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      id-token: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: run configs
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Soroban Verified Rules
         uses: ./
         with:
           working-directory: tests/soroban
@@ -230,7 +256,7 @@ jobs:
           cli-release: stable
           configurations: |-
             simple.conf
-          job-name: "Soroban rule"
+          job-name: "Soroban Verified Rules"
           server: "staging"
           debug-level: 3
           certora-key: ${{ secrets.CERTORAKEY }}

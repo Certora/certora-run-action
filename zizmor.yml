@@ -1,0 +1,5 @@
+rules:
+  # The workflows test the action of this repository with `uses: ./`. The old
+  # syntax works on every runner and matches the documentation of GitHub.
+  self-repository:
+    disable: true
