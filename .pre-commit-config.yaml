@@ -1,18 +1,134 @@
+# See https://github.com/j178/prek for hook semantics.
+# Local hooks declared as `language: unsupported` are executed by prek via the entry command.
+#
+# Parallelism model: prek runs hooks of equal `priority` concurrently (capped by
+# PREK_MAX_CONCURRENCY, default = CPU cores). Hooks of differing priority run in
+# ascending priority order. Two hooks that BOTH mutate files must NOT share a
+# priority — prek docs warn that result is undefined.
+# Reference: https://prek.j178.dev/reference/configuration/ ("priority", "require_serial").
+#
+# Priority ladder (lower runs first):
+#   10  end-of-file-fixer        (writer)
+#   20  mixed-line-ending        (writer)
+#   30  trailing-whitespace      (writer)
+#   40  ruff --fix               (writer)
+#   50  ruff format              (writer)
+#   60  read-only group         (mypy, pyright, slotscheck, codespell, pydoclint, uv-lock-check,
+#                                check-yaml, check-toml, check-ast, check-case-conflict,
+#                                check-added-large-files, debug-statements) — RUN IN PARALLEL
+#
+# Every writer gets a unique priority. Readers share priority 60 so prek can
+# fan them out across cores. None of the readers mutate the tree, so co-scheduling
+# is safe per the prek docs.
+# The end-to-end tests in `.github/workflows/main.yml` read these folders as input for the
+# prover. They are not code of the action, and the hooks must not change them.
+exclude: ^tests/(evm|solana|sui|soroban)/
+
 repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c  # frozen: v6.0.0
+    hooks:
+      - id: end-of-file-fixer
+        priority: 10
+      - id: mixed-line-ending
+        priority: 20
+      - id: trailing-whitespace
+        priority: 30
+      - id: check-added-large-files
+        args: ["--maxkb=750"]
+        exclude: ^uv\.lock$
+        priority: 60
+      - id: check-toml
+        priority: 60
+      - id: check-yaml
+        args: [--unsafe]
+        priority: 60
+      - id: check-ast
+        priority: 60
+      - id: check-case-conflict
+        priority: 60
+      - id: debug-statements
+        priority: 60
+  # Checks the workflow files (not `action.yml`). prek builds it from source at
+  # the pinned commit with the Go toolchain. When shellcheck is on the PATH,
+  # actionlint also checks the `run:` scripts.
+  - repo: https://github.com/rhysd/actionlint
+    rev: 914e7df21a07ef503a81201c76d2b11c789d3fca  # frozen: v1.7.12
+    hooks:
+      - id: actionlint
+        priority: 60
   - repo: local
     hooks:
-      - id: shellcheck
-        name: shellcheck
-        entry: make
-        args: ["shellcheck"]
-        types: [bash]
-        language: system
+      - id: ruff
+        name: ruff check
+        entry: uv run ruff check --force-exclude --fix --exit-non-zero-on-fix
+        language: unsupported
+        types: [python]
+        priority: 40
+
+      - id: ruff-fmt
+        name: ruff format
+        entry: uv run ruff format --force-exclude --exit-non-zero-on-format
+        language: unsupported
+        types: [python]
+        priority: 50
+
+      - id: mypy
+        name: mypy check
+        entry: uv run mypy src
+        language: unsupported
+        # Whole-tree type check; do not narrow to the changed file set.
         pass_filenames: false
-      - id: github-action-syntax
-        name: github-action-syntax
-        entry: make
-        args: ["github-action-syntax"]
-        language: system
-        files: (^\.github\/.*\.yml$)|(^action\.yml$)
-        types: [yaml]
+        priority: 60
+
+      - id: pyright
+        name: pyright
+        entry: uv run pyright
+        language: unsupported
+        # Pyright reads its own config (pyproject [tool.pyright]); per-file invocation
+        # would bypass `include = ["src", "tests"]`.
         pass_filenames: false
+        priority: 60
+
+      - id: slotscheck
+        name: slotscheck
+        entry: uv run slotscheck -m certora_run_action
+        language: unsupported
+        # Module-level check: the hook checks the whole package, not a list of
+        # files.
+        pass_filenames: false
+        priority: 60
+
+      - id: codespell
+        name: codespell
+        entry: uv run codespell
+        language: unsupported
+        pass_filenames: false
+        priority: 60
+
+      - id: pydoclint
+        name: pydoclint
+        entry: uv run pydoclint --quiet src tests
+        language: unsupported
+        # Reads [tool.pydoclint] in pyproject.toml. Scans the same trees as
+        # `make pydoclint`, so the hook and the target agree.
+        pass_filenames: false
+        priority: 60
+
+      - id: uv-lock-check
+        name: uv lock check
+        entry: uv lock --check
+        files: "uv\\.lock|pyproject\\.toml"
+        language: unsupported
+        pass_filenames: false
+        priority: 60
+
+      - id: zizmor
+        name: zizmor
+        # Static security check of the workflows and of the composite action.
+        # Without a GitHub token it runs only the offline audits.
+        entry: uv run zizmor --no-progress .
+        files: "^(action\\.yml|api/action\\.yml|\\.github/)"
+        language: unsupported
+        pass_filenames: false
+        priority: 60

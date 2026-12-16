@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=https://raw.githubusercontent.com/SchemaStore/schemastore/refs/heads/master/src/schemas/json/github-action.json
+# yaml-language-server: $schema=https://www.schemastore.org/github-action.json
 name: Certora API
 
 description: |-
@@ -30,20 +30,28 @@ inputs:
 runs:
   using: "composite"
   steps:
+    - name: Install uv
+      id: uv
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        working-directory: ${{ github.action_path }}/..
+        # The pin is for the action runtime only. It does not limit the uv of a developer.
+        version: "0.13.13"
+        enable-cache: true
+        cache-python: true
+        cache-dependency-glob: uv.lock
+      env:
+        # Keep uv off the `PATH` of the steps of the user.
+        UV_NO_MODIFY_PATH: "1"
+
     - name: Call Certora API
       shell: bash
       run: |
-        RUN_ID="$(cat /proc/sys/kernel/random/uuid)"
-        CERTORA_LOG_DIR="/tmp/certora-logs/$RUN_ID"
-        CERTORA_API_SUBDOMAIN="data-api"
-        if [[ "${{ inputs.server }}" == "vaas-dev" || "${{ inputs.server }}" == "development" ]]; then
-          CERTORA_API_SUBDOMAIN="data-api-dev"
-        elif [[ "${{ inputs.server }}" == "staging" || "${{ inputs.server }}" == "vaas-stg" ]]; then
-          CERTORA_API_SUBDOMAIN="data-api-stg"
-        fi
-        export CERTORA_API_SUBDOMAIN
-        export CERTORA_LOG_DIR
-        bash "${{ github.action_path }}/../scripts/call-api.sh"
+        PATH="$(dirname "$UV_PATH"):$PATH"
+        uv run --project "$GITHUB_ACTION_PATH/.." --frozen --no-dev certora-run-action cancel
       env:
-        CERTORA_COMMAND: ${{ inputs.certora-command }}
-        DEBUG_LEVEL: "${{ inputs.debug-level }}"
+        UV_PATH: ${{ steps.uv.outputs.uv-path }}
+        UV_PYTHON_PREFERENCE: only-managed
+        INPUT_CERTORA_COMMAND: ${{ inputs.certora-command }}
+        INPUT_SERVER: ${{ inputs.server }}
+        INPUT_DEBUG_LEVEL: ${{ inputs.debug-level }}

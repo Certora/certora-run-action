@@ -1,12 +1,12 @@
 # Certora Run GitHub Action
 
-This repository contains a Certora Run GitHub Action that allows you to run Certora Prover
-on your contracts in parallel, receive the results as a comment on the pull request.
+This repository contains a Certora Run GitHub Action that runs the Certora Prover on your
+contracts in parallel and adds the results as a comment on the pull request.
 
 ## Usage
 
-To use this action, install the [Certora Run Application] on the repository and add
-the following to your GitHub Actions workflow:
+Install the [Certora Run Application] on the repository. Then add a job like this one to
+your workflow:
 
 ```yaml
 jobs:
@@ -14,50 +14,45 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      statuses: write
-      pull-requests: write
       id-token: write
+      pull-requests: write   # Optional. Lets the action comment on the pull request.
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6
-      - name: Submit verification jobs to Certora Prover
-        uses: Certora/certora-run-action@v2
+      - uses: actions/checkout@v7
+      - uses: Certora/certora-run-action@v2
         with:
-          # Add your configurations as lines, each line is separated.
-          # Specify additional options for each configuration by adding them after the configuration.
           configurations: |-
             tests/evm/conf-verified.conf
             tests/evm/conf-verified.conf --rule monotone --method "counter()"
-            tests/evm/conf-verified.conf --rule invertible
-            tests/evm/conf-verified.conf --method "counter()"
           solc-versions: 0.7.6 0.8.1
           job-name: "Verified Rules"
-          certora-key: ${{ secrets.CERTORAKEY }}
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 ```
 
-This action will download all the specified Solidity versions, start `certora-cli` on
-every configuration file, and run the tests asynchronously. If one of the configurations
-fails to start, the action will be marked as failed, and all other jobs will continue to run.
+The job needs no Certora API key. The action logs in with the GitHub OIDC token of the
+workflow (see [Authentication](#authentication)). The job also needs no
+`env: GITHUB_TOKEN`, because the action uses the token of the job.
 
-Once all the tests are finished, `Certora Run GitHub Application` will mark the commit
-statuses as either `success` or `failure`, and comment on the pull request with the
-results.
+The action downloads the Solidity versions and runs `certora-cli` on each configuration
+in two phases. First, it compiles all configurations. If one compilation fails, the action
+submits no job and the step fails. Then, it submits the jobs to the Certora Prover. If
+one job fails to start, the other jobs continue to run, and the step fails.
 
-Both solidity compilers and `certora-cli` dependencies are cached between runs.
+When the first job finishes, the [Certora Run Application] adds a review with the
+results to the pull request and then updates it. When all jobs finish, the application
+sets the commit status to `success` or `failure`. The action itself sets no commit
+status.
+
+The action caches the Solidity compilers, the Python packages of the action and the
+`certora-cli` packages between runs.
 
 Example:
 
 ```yaml
+# This workflow submits Certora Prover jobs for the configurations. When the action
+# submitted all jobs, the Certora Run Application adds a pending commit status. The
+# application updates the status with the results and adds a review with a summary to
+# the pull request.
+# For more information, see https://github.com/Certora/certora-run-action.
 name: Certora Prover Submission Workflow
-description: |-
-  This workflow submits Certora Prover jobs on the specified configurations. Once all
-  jobs are successfully submitted, it will add a pending commit status to the commit.
-  This status will be periodically updated with verification results of the jobs, along
-  with the verification summary comment on the pull request.
-
-  For more information, please visit https://github.com/certora/certora-run-action.
 
 on:
   push:
@@ -73,12 +68,11 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      statuses: write
       pull-requests: write
       id-token: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           submodules: recursive
 
@@ -105,9 +99,6 @@ jobs:
             tests/evm/conf-verified.conf --method "counter()"
           solc-versions: 0.7.6 0.8.1
           job-name: "Verified Rules"
-          certora-key: ${{ secrets.CERTORAKEY }}
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       # Submit verification jobs to Certora Solana Prover
       - name: Submit verification jobs to Certora Solana Prover
@@ -119,9 +110,6 @@ jobs:
           configurations: |-
             Default.conf
           job-name: "Verified Solana Rules"
-          certora-key: ${{ secrets.CERTORAKEY }}
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       # Submit verification jobs to Certora Sui Prover
       - name: Submit verification jobs to Certora Sui Prover
@@ -133,9 +121,6 @@ jobs:
           configurations: |-
             Default.conf
           job-name: "Verified Sui Rules"
-          certora-key: ${{ secrets.CERTORAKEY }}
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       # Submit verification jobs to Certora Soroban Prover
       - name: Submit verification jobs to Certora Soroban Prover
@@ -147,159 +132,156 @@ jobs:
           configurations: |-
             Default.conf
           job-name: "Verified Soroban Rules"
+```
+
+### Authentication
+
+The prover jobs can log in to Certora in two ways:
+
+| Method | What the workflow sets | Requirements |
+|---|---|---|
+| [GitHub OIDC] (default) | Nothing | The Certora Run Application on the repository, `permissions: id-token: write`, certora-cli 8.22.0 or newer |
+| Certora API key | `certora-key: ${{ secrets.CERTORAKEY }}` | A key in the repository or organization secrets |
+
+If `certora-key` is empty, the jobs log in with GitHub OIDC.
+
+In the default (asynchronous) mode, the action also checks the Certora Run Application
+with the GitHub OIDC token before it submits the jobs. For this reason, the asynchronous
+mode needs the Certora Run Application and `permissions: id-token: write` also when you
+set `certora-key`. Only the [synchronous mode](#synchronous-mode) with `certora-key`
+works without them.
+
+A pull request from a fork gets no OIDC token in a public repository. A fork also gets
+no secrets, so neither method works for a pull request from a fork. For a pattern that
+runs the prover on a fork pull request after a member check, see
+[Comment-Triggered Runs](docs/troubleshooting.md#comment-triggered-runs-issue_comment).
+
+### Synchronous mode
+
+We do not recommend this mode. Use it only if you cannot install the Certora Run
+Application or give the workflow the `id-token: write` permission.
+
+Set `wait-for-results: true` to make `certoraRun` wait for the prover results. The job
+then fails when a rule fails. With `certora-key`, the mode needs only `contents: read`:
+no `id-token: write` permission and no Certora Run Application. Without `certora-key`,
+the jobs log in with GitHub OIDC, which needs both. The job runs until the prover
+finishes, and the action writes a warning that recommends the asynchronous mode with the
+Certora Run Application. In this mode, the Certora Run Application does not set a commit
+status and does not add a pull request review.
+
+```yaml
+jobs:
+  certora_run_sync:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Certora/certora-run-action@v2
+        with:
+          configurations: |-
+            tests/evm/conf-verified.conf
+          solc-versions: 0.8.1
           certora-key: ${{ secrets.CERTORAKEY }}
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          wait-for-results: true
 ```
 
 ### Permissions
 
-This action requires the following permissions:
+| Permission | Required | Use |
+|---|---|---|
+| `contents: read` | Yes | `actions/checkout` reads the repository |
+| `id-token: write` | Yes (not in the synchronous mode with `certora-key`) | The Certora Run Application check, and the login without a key |
+| `pull-requests: write` | No | The action comments on the pull request when configurations fail. Without it, the action shows a warning, and the full report is in the log artifact of the run |
 
-- `contents: read` - Clone the repository and read the configuration files.
-- `statuses: write` - Write the status of the run to the GitHub UI.
-- `pull-requests: write` - Write the run status & comment on the pull request.
-- `id-token: write` - enables GitHub to request a signed OIDC token.
-
-besides the permissions, the action requires the following secrets:
-
-- `CERTORAKEY` - API key for Certora Prover.
+The action does not need `statuses: write`. The Certora Run Application sets the commit
+status with its own token.
 
 The best practice is to specify permissions at the job level in your workflow file, as
-shown in the example above. This way, you can ensure that the permissions are only
-granted to the specific job that requires them.
+shown in the example above. Then only that job gets the permissions.
+
+### Runners
+
+| Runner | Support |
+|---|---|
+| GitHub-hosted Linux X64 | Yes |
+| GitHub-hosted Linux ARM64 | Yes. Solidity has ARM64 builds only from 0.8.31. An older version in `solc-versions` stops the action with an error |
+| macOS | Yes. The action uses the `macosx-amd64` Solidity builds, because there are no macOS ARM64 builds |
+| Windows | No. When `solc-versions` is set, the action stops with an "Unsupported runner" error before it downloads Solidity or `certora-cli`. The `evm` ecosystem always needs `solc-versions` |
+| Self-hosted | Yes, if the runner can reach the hosts below |
+
+The action downloads files from these hosts:
+
+- `binaries.soliditylang.org`: Solidity.
+- `pypi.org` and `files.pythonhosted.org`: the Python packages of the action and
+  `certora-cli`.
+- GitHub releases: Python and uv, on a cache miss.
+- `api.azul.com` and the Azul download links that it returns: the Zulu Java runtime, if
+  `install-java` is `true`.
+
+The action also calls the GitHub API, the Certora hosts under `certora.com`, and
+`api.osv.dev` (the vulnerability check of the action packages on each run).
 
 ### Inputs
 
-General inputs for:
+General inputs:
 
-- `configurations` - List of configuration files to run.
-- `cli-version` - Version of the `certora-cli` to use (optional). By default, the latest version is used. This action is compatible with versions `7.9.0` and above.
-- `cli-release` - Release type of the `certora-cli` to use (optional). Default is `stable`.
-  Options are `stable`, `alpha`, `beta`, or a custom branch name. Everything other than
-  `stable` should only be used for testing purposes and is not recommended for production use.
-- `ecosystem` - Name of the CLI ecosystem, the options are `evm`, `solana`, `soroban`, and `sui`. `evm` is the default ecosystem.
-- `server` - Server to run the tests on (optional). Default is `production`.
-- `job-name` - Name of the job (optional).
+- `configurations` - List of configuration files to run. Each line is one configuration. You can add options for a configuration after its file name.
+- `certora-key` - API key for Certora Prover (optional). Default is empty. If it is empty, the jobs log in with GitHub OIDC. See [Authentication](#authentication).
+- `cli-version` - Version of the `certora-cli` to use (optional). By default, the latest version is used. This action is compatible with versions `7.9.0` and above. Without `certora-key`, the action needs version `8.22.0` or above.
+- `cli-release` - Release type of the `certora-cli` to use (optional). Default is `stable`. Options are `stable`, `alpha`, `beta`, or a custom branch name. Everything other than `stable` is only for testing and is not recommended for production use.
+- `ecosystem` - Name of the CLI ecosystem. The options are `evm`, `solana`, `soroban`, and `sui`. Default is `evm`.
+- `server` - Server to run the tests on (optional). Options are `production`, `staging` and `vaas-dev`. Default is `production`.
+- `job-name` - Name of the job (optional). Default is the ID of the job that calls the action (`${{ github.job }}`).
 - `install-java` - Install Java for type checking (optional). Default is `true`.
-- `compilation-steps-only` - Compile the spec and the code without sending a
-  verification request to the cloud (optional). Default is `false`.
-- `comment-fail-only` - Add a report comment to the pr only when the job fails (optional). Default is `true`.
-- `certora-key` - API key for Certora Prover. With a Certora API key (69 characters), the commit status links to the jobs of the run in the app. The app is `app.certora.com` on production and `dev-app.certora.com` on staging and dev. With a legacy key, the commit status links to the legacy dashboard.
-- `working-directory` - Working directory to run the action in (optional). Default is the root of the repository.
-- `use-hard-links` - Whether to use hard links when copying files (optional). If you expect to modify the files in the run directory during `certoraRun` execution, you should set this to `false`.
-- `use-workspace-dir` - Run all configurations directly in the working directory instead of copying it to an isolated temporary directory per configuration (optional). This can help with jobs failing due to out-of-memory errors (usually on Solana). If different configurations produce different build outputs, also enable `run-serially` to avoid concurrent runs racing on those outputs in the shared working directory. Default is `false`.
+- `compilation-steps-only` - Compile the spec and the code without sending a verification request to the cloud (optional). Default is `false`.
+- `comment-fail-only` - Add a report comment to the pull request only when the run fails (optional). Default is `true`.
+- `replace-comments` - Replace the earlier comment of this action for the same configurations instead of adding a new comment (optional). Default is `true`.
+- `working-directory` - Working directory to run the action in (optional). Default is the root of the repository (`${{ github.workspace }}`).
+- `use-hard-links` - Whether to use hard links when copying files (optional). Default is `true`. If you expect to change the files in the run directory while `certoraRun` runs, set this to `false`.
+- `use-workspace-dir` - Run all configurations directly in the working directory instead of copying it to an isolated temporary directory per configuration (optional). This can help with jobs that fail because of out-of-memory errors (usually on Solana). If different configurations produce different build outputs, also set `run-serially` to `true`. Then two runs do not write the same build outputs in the shared working directory at the same time. Default is `false`.
 - `run-serially` - Run configurations one at a time instead of concurrently (optional). Default is `false`.
-- `debug-level` - Debug level for the action (optional). Default is `0`. Possible values are `0`, `1`, `2`, and `3`. Higher values will produce more debug output.
-- `gh-review` - When to add a review comment to the PR. Options are `always`, `failure`, and `never`. Default is `always`.
+- `max-parallel-compiles` - The largest number of configurations that compile at the same time on the runner (optional). `0` means no limit. Lower it if the runner runs out of memory. If `run-serially` is `true`, the limit is 1. Default is the number of CPUs of the runner.
+- `max-parallel-submits` - The largest number of configurations that submit to Certora at the same time, from 1 to 20 (optional). If `wait-for-results` is `true`, each submit waits for its job to finish, so this value also limits how many jobs run at the same time. If `run-serially` is `true`, the limit is 1. Default is `5`.
+- `debug-level` - Debug level for the action (optional). Default is `0`. Possible values are `0`, `1`, `2`, and `3`. Level 1 adds debug logs of the action. Level 2 and 3 also pass `--debug` to `certoraRun`.
+- `gh-review` - When to add a review comment to the pull request. Options are `always`, `failure`, and `never`. Default is `always`.
 - `gh-review-jobs` - Which jobs to include in the GitHub review comment. Options are `all`, `failed`. Default is `all`.
-- `auto-rerun-timeouts` - Opt in to automatically re-run jobs that time out, using a per-ecosystem portfolio of variant prover configurations. The PR check stays pending while reruns are in flight; if any rerun succeeds, sibling reruns are cancelled and the group is marked successful. Default is `false`.
-- `job-name-as-message-id` - Compute the review comment `message-id` hash from `job-name` instead of the normalized `configurations` list (optional). Default is `false`. This affects comment replacement behavior when `replace-comments` is enabled.
-- `stable-status-name` - Name the commit status `certora-run/<configurations hash>` instead of `certora-run/<group ID>` (optional). If set to `true`, a re-run on the same commit updates the same status check, so an old failure does not stay on the PR. The hash follows `job-name-as-message-id`. If several calls run on one commit with the same configurations (for example, matrix legs that differ only in `solc-versions` or `server`), set a different `job-name` on each call and set `job-name-as-message-id` to `true`. Otherwise the calls share one status check, and each call overwrites the result of the other. Default is `false`.
+- `auto-rerun-timeouts` - Re-run a job that times out with other prover configurations for its ecosystem (optional). The pull request check stays pending while the reruns run. If one rerun succeeds, Certora cancels the other reruns of the job and marks the group as successful. Default is `false`.
+- `job-name-as-message-id` - Compute the review comment `message-id` hash from `job-name` instead of the normalized `configurations` list (optional). Default is `false`. This changes which comment the action replaces when `replace-comments` is `true`.
+- `stable-status-name` - Name the commit status `certora-run/<configurations hash>` instead of `certora-run/<group ID>` (optional). If set to `true`, a re-run on the same commit updates the same status check, so an old failure does not stay on the pull request. The hash follows `job-name-as-message-id`. If several calls run on one commit with the same configurations (for example, matrix legs that differ only in `solc-versions` or `server`), set a different `job-name` on each call and set `job-name-as-message-id` to `true`. Otherwise the calls share one status check, and each call overwrites the result of the other. Default is `false`.
+- `wait-for-results` - `true` turns on the synchronous mode. See [Synchronous mode](#synchronous-mode). Default is `false`.
+- `github-token` - The token for the GitHub API (optional). Default is `${{ github.token }}`. If the step sets `env: GITHUB_TOKEN`, that value wins. The action updates only a comment that a bot wrote, so with a personal access token it creates a new comment on each run.
 
 EVM specific inputs (`ecosystem: evm`):
 
-- `solc-versions` - List of Solidity versions to download. The first version in the list
-  will also be available as `solc` in the environment. Each version will be available as
-  both `solc<version>` and `solc-<version>` in the environment.
+- `solc-versions` - List of Solidity versions to download. The `evm` ecosystem needs this input. The first version in the list is also available as `solc` in the environment of the prover jobs. Each version is available as both `solc<version>` and `solc-<version>`.
 - `solc-remove-version-prefix` - Prefix to remove from the Solidity version (optional).
-- `vyper-version` - The version of Vyper to install. Can be `latest`, or a specific
-  version like `0.3.3`. If not specified, Vyper will not be installed.
+- `vyper-version` - The version of Vyper to install. Can be `latest`, or a specific version like `0.3.3`. If not specified, Vyper is not installed.
 
 Solana specific inputs (`ecosystem: solana`):
 
-- `rust-version` - The version of Rust to install. If not specified, the latest stable version will be used. The minimum supported version is `1.82.0`.
-- `rust-additional-versions` - Additional versions of Rust to install, separated by spaces. Example: `1.75 1.79`.
-- `certora-sbf-version` - The version of `cargo-certora-sbf` to install. If not specified, the latest version will be used.
-- `certora-sbf-options` - Additional options to pass to the `cargo certora-sbf` command. This can be used to specify additional flags or configurations for the Certora SBF tool.
-- `rust-setup` - Whether to set up Rust for Solana. The default is `true`. If you need more control over the Solana installation or options, you could use the
-  [Certora Rust Setup Action](https://github.com/Certora/rust-setup-action) directly in your workflow.
+- `rust-version` - The version of Rust to install. Default is `stable`, the latest stable version. The minimum supported version is `1.82.0`.
+- `rust-additional-versions` - Additional versions of Rust to install, separated by spaces. Example: `1.75 1.79`. Default is empty.
+- `certora-sbf-version` - The version of `cargo-certora-sbf` to install. If not specified, the latest version is used.
+- `certora-sbf-options` - Additional options to pass to the `cargo certora-sbf` command. You can use it to add flags or configurations for the Certora SBF tool. Default is empty.
+- `rust-setup` - Whether to set up Rust for Solana. Default is `true`. If you need more control over the Solana installation or options, you can use the [Certora Rust Setup Action](https://github.com/Certora/rust-setup-action) directly in your workflow.
 
-### 🧩 Note: Installing the Sui CLI
+### What the action changes in your job
 
-This action does not automatically install the Sui CLI.
-If your workflow requires running Sui commands, make sure the CLI is installed beforehand.
-You can install it manually using the following commands:
+- The action writes these variables for the later steps of the job:
+  `CERTORA_PR_NUMBER`, `CERTORA_LOG_DIR`, `CERTORA_REPORT_FILE`, `CERTORA_ACTION_REF`,
+  `CERTORA_SUBDOMAIN`, `CERTORA_API_SUBDOMAIN`, `CERTORA_CONFIGURATIONS_FILE`,
+  `CERTORA_CONFIGURATIONS_HASH`.
+- `setup-uv` exports `UV_PYTHON_INSTALL_DIR` and `UV_CACHE_DIR`. The action does not add
+  uv or its Python to `PATH`.
+- If `install-java` is `true`, `actions/setup-java` installs Java 21 for the job.
+- Solidity and the logs are in `$RUNNER_TEMP`. Solidity is on `PATH` only for the prover
+  jobs, not for the later steps.
 
-```bash
-curl -sSfL https://raw.githubusercontent.com/MystenLabs/suiup/main/install.sh | sh
-export PATH="$HOME/.local/bin:$PATH"
-suiup install -y sui@testnet
-```
+### Results on the pull request
 
-### 🧩 Note: Installing the Soroban Environment
-
-Specifying the Soroban ecosystem **does not** automatically install the Rust toolchain required for building Soroban WASM from source.
-If you plan to compile Soroban contracts in your workflow, ensure that all dependencies are available.
-
-You typically need:
-
-- **`just` and the Rust toolchain**. These can be installed via GitHub Actions:
-  - `actions-rust-lang/setup-rust-toolchain@v1`
-  - `extractions/setup-just@v3`
-
-- **The WASM compilation target** required by Soroban:
-
-  ```sh
-  rustup target add wasm32-unknown-unknown
-  ```
-
-- **A Cargo lockfile.**
-  If you do not want to commit it in your repository, you can generate it from the action
-  by running, for example:
-
-  ```sh
-  cargo update -p cvlr-soroban
-  ```
-
-## Certora API Integration
-
-You can also use this action to call Certora API commands such as cancelling
-the jobs in a group. To do so, you can create a workflow like this:
-
-```yml
-name: Certora API
-on:
-  workflow_dispatch:
-    inputs:
-      command:
-        required: true
-        description: |
-          The Certora API command to execute. Options are:
-          - `cancel <group_id>`: Cancel all jobs in the specified group.
-      server:
-        required: true
-        type: choice
-        description: |
-          The Certora server to use. Either production, staging, or vaas-dev.
-          Default is production.
-        default: production
-        options:
-          - production
-          - staging
-          - vaas-dev
-
-permissions:
-  contents: read
-  id-token: write
-
-jobs:
-  certora_api_command:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: Certora/certora-run-action/api@v2
-        with:
-          certora-command: ${{ github.event.inputs.command }}
-          server: ${{ github.event.inputs.server }}
-```
-
-Then, you can trigger this workflow manually from the GitHub Actions UI, providing the
-command and the server as inputs.
-
-### Comments on the Pull Request
-
-First, it will add a comment with details about runs:
+First, the action adds a comment with the details of the run. By default, it adds the
+comment only when the run fails (see `comment-fail-only`):
 
 ![GitHub PR Comments](/static/comments.png?raw=true "GitHub PR Comments")
 
@@ -307,151 +289,117 @@ Then you can see the live status of the runs:
 
 ![GitHub PR Status](/static/status.png?raw=true "GitHub PR Status")
 
-And finally, once the first job finishes, GH App will add and update a review with the results:
+Finally, when the first job finishes, the Certora Run Application adds a review with
+the results and updates it:
 
 ![GitHub PR Review](/static/reviews.png?raw=true "GitHub PR Review")
 
-## Troubleshooting
+## Instructions for AI agents
 
-In case of any troubleshooting we recommend checking the logs of the workflow and using
-`debug-level: 3` input to get more detailed logs from the action. Also make sure to
-verify that all parameters are set correctly in the `with` block of the action
-in your workflow file as GitHub does not validate the input or raise any errors on
-additional or misspelled parameters.
+This section is for an AI coding agent that adds this action to the CI of a repository.
+An example request is "add Certora/certora-run-action to our CI". Do the steps in this
+order.
 
-### Permissions Errors
+1. Find the Certora configuration files. They are JSON5 files with the extension `.conf`,
+   often in `certora/conf/`. If you are not sure which files to run, list them and ask
+   the user. Do not create a configuration file that the user did not ask for.
+2. Find the ecosystem of each configuration file from the contracts that it names:
+   `evm` (Solidity or Vyper, the default), `solana`, `sui` or `soroban`. Use one action
+   step for each ecosystem.
+3. For `evm`, read the `solc`, `solc_map` and `compiler_map` keys of each configuration
+   file. Put each Solidity version in `solc-versions`, separated by spaces. A
+   configuration without these keys uses `solc`, which is the first version in the list.
+4. Make sure that the compiler names match. The action gives each version the names
+   `solc<version>` and `solc-<version>`, for example `solc0.8.24`. If the configuration
+   files use names without `0.`, for example `solc8.24`, set
+   `solc-remove-version-prefix: "0."`.
+5. If a configuration file has a `vyper` key, set `vyper-version`.
+6. Before the action, add the steps that the build needs. Use `actions/checkout` with
+   `submodules: recursive` if the repository has Git submodules. Install the
+   dependencies, for example `npm ci` if a configuration names `node_modules` in
+   `packages`. A munge script changes the contracts before the verification. If the
+   repository has one, run it in a step before the action.
+7. Write one line for each configuration file in `configurations`. The path is relative
+   to the repository root, or to `working-directory` if you set it. You can add
+   `certoraRun` options after the file name, for example `--rule <name>`.
+8. Set the permissions on the job: `contents: read`, `id-token: write`, and
+   `pull-requests: write` for the comment on the pull request.
+9. Use the triggers `pull_request` and `push` on the default branch. Do not use
+   `pull_request_target`. It runs the code of a fork with the secrets of the repository.
+10. Pin the action to `@v2`. If the repository pins its actions to a commit SHA, pin
+    this action to a commit SHA too.
+11. Do not set `certora-key` unless the user asks for it. If you set it, use
+    `${{ secrets.CERTORAKEY }}`. Never write a key in the workflow file.
+12. Do not set `wait-for-results`, `server` or `cli-release` unless the user asks for it.
+13. If `actionlint` is available, run it on the workflow file. If `certoraRun` is
+    installed, run `certoraRun <file> --compilation_steps_only` for each configuration
+    file to make sure that it compiles.
+14. Tell the user to install the [Certora Run Application] on the repository. An agent
+    cannot do this step. If the user chose a key, also tell the user to add the
+    `CERTORAKEY` secret.
 
-If you encounter permissions errors, make sure that you have set the required
-[permissions](#permissions) in your workflow file for this specific job.
-
-### GitHub Application is not Available Error
-
-If you encounter this error, make sure that you have installed the [Certora Run Application]
-and it's available for this repository.
-
-### CERTORAKEY is Missing Error
-
-The most common reasons for this issue are:
-
-1. The secret is not set in the repository settings. Make sure to add the `CERTORAKEY`
-   secret in your repository settings. If you're using environment secrets, make sure to
-   add it there and that the environment is selected in the workflow ([GitHub Actions Environment]).
-2. The secret is not passed to the action. Make sure to specify the `certora-key` input
-   in your workflow file and set it to `${{ secrets.CERTORAKEY }}`.
-3. The secret is not accessible due to repository permissions. Ensure that the workflow
-   has access to the secret, especially if it's in a forked repository. In case of forks,
-   secrets are not available by default for security reasons. There is an option to use
-   a different action trigger like `pull_request_target`, but it should be used with
-   caution as it can pose security risks ([Pull Request Target Security]). Other options
-   include using different triggers and separate workflows.
-
-### Workflow Fails with "Failed to start all jobs" Error
-
-This error indicates that one or more Certora Prover jobs failed to start. In order to
-identify the root cause of the issue, review the logs of the workflow that are included
-in the GitHub Actions UI as workflow artifacts and in the PR comment.
-
-Common reasons for this error include:
-
-- Missing configuration files or incorrect paths specified in the `configurations`
-  input.
-- Missing dependencies or munge steps required for the verification process.
-
-### Workflow Does Not Start
-
-In case that the workflow does not start at all:
-
-1. Make sure that the GitHub Actions are enabled for the repository.
-2. Make sure that the workflow already exists in the default branch of the repository
-   and that the trigger is correct.
-3. Make sure that the workflow file is valid and does not contain any syntax errors. You can use
-   GitHub's workflow editor to validate the syntax of your workflow file or
-   [GitHub Actions Linter](https://rhysd.github.io/actionlint/).
-
-### Comment-Triggered Runs (`issue_comment`)
-
-Runs triggered by a comment on a pull request are supported. A comment on a plain issue
-(not a pull request) fails with an explicit error, since there is no commit to verify.
-
-`issue_comment` workflows always run against the **default branch** — `github.ref` and
-`github.sha` never point at the PR — so a plain `actions/checkout` checks out the wrong
-tree even though this action correctly resolves and reports on the PR head SHA. Check out
-the PR head explicitly:
+Template for the `evm` ecosystem:
 
 ```yaml
-- uses: actions/checkout@v7
-  with:
-    ref: refs/pull/${{ github.event.issue.number }}/head
-```
+name: Certora Prover
 
-`issue_comment` also runs with the base repository's token and secrets, including for
-comments on fork pull requests. Gate the triggering job on the commenter, for example
-`if: github.event.issue.pull_request && github.event.comment.author_association == 'MEMBER'`
-(see `.github/workflows/ff_merge.yml` in this repo for the same pattern in use).
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
 
-## Migration from v1 to v2
-
-If you are migrating from v1 to v2, you need to update the action reference in your workflow file:
-
-- **Permissions**: In order to provide verification using [GitHub OIDC], we need to
-  enable `id-token: write` permission. This way we can authenticate to Certora
-  and verify that [Certora Run Application] was installed on the repository.
-  Update your workflow file to include the `id-token: write` permission:
-
-```diff
-permissions:
-  contents: read
-  statuses: write
-  pull-requests: write
-+  id-token: write
-```
-
-- **CLI Release**: The `use-beta`/`use-alpha` inputs have been replaced with `cli-release`. The
-  default value is `stable`, so if you want to use the beta version, you need to
-  specify it explicitly:
-
-```diff
-      - name: Submit verification jobs to Certora Prover
--       uses: Certora/certora-run-action@v1
-+       uses: Certora/certora-run-action@v2
+jobs:
+  certora:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      # Add the install steps and the munge step of the repository here.
+      - uses: Certora/certora-run-action@v2
         with:
           configurations: |-
-            tests/evm/conf-verified.conf
-          solc-versions: 0.7.6 0.8.1
--         use-beta: true
-+         cli-release: beta
+            certora/conf/<name>.conf
+          solc-versions: <versions from the configuration files>
+          job-name: "Certora Prover"
 ```
 
-## Development Setup
+## More documentation
 
-For local development, you can use the [act] tool to run
-the action locally. The easiest way to set up everything is through a combination of
-[nix] and [direnv].
+- [Troubleshooting](docs/troubleshooting.md): errors of the action and their causes,
+  and runs that a comment on a pull request starts.
+- [Certora API commands](docs/api.md): a workflow that cancels the jobs of a group.
+- [Sui and Soroban setup](docs/ecosystems.md): the tools that the action does not
+  install.
+- [Changes and migration](docs/changes.md): the changes in v2.11.0 and the migration
+  from v1 to v2.
 
-In order to set up the environment, follow these steps:
+## Security
 
-```bash
-direnv allow
-```
+The action installs its Python packages from a lock file with a hash for each package.
+If you pin the action to a commit SHA, you also pin these packages.
 
-Then, you can run the action with the following command:
+GitHub does not send Dependabot alerts for an action that you pin to a commit SHA. For
+this reason, the action checks its own packages against the [OSV](https://osv.dev)
+vulnerability database on each run. If a package has a known vulnerability, the job
+shows a warning annotation. The warning does not stop the job. When you see it, update
+the action to the latest release.
 
-```bash
-act workflow_dispatch \
-    -s GITHUB_TOKEN="$(gh auth token)" \
-    -s CERTORAKEY="$CERTORAKEY" \
-    -W .github/workflows/main.yml \
-    --container-architecture=linux/amd64
-```
+We also publish each vulnerability that affects a release as a
+[security advisory](https://github.com/Certora/certora-run-action/security/advisories)
+of this repository. To get an email for a new advisory, watch the repository and select
+"Security alerts".
 
-For testing, please create a PR using the [Certora Action Test] repository. The PR should
-start several workflows on all of our environments.
+## Development
 
-[act]: https://github.com/nektos/act
-[nix]: https://nixos.org/
-[direnv]: https://github.com/direnv/direnv
+The development guide is in [docs/development.md](docs/development.md). It
+describes the setup, the quality gates, the dependency updates and the security checks.
+
 [Certora Run Application]: https://github.com/apps/certora-run
-[Certora Action Test]: https://github.com/Certora/certora-run-action-test
 [GitHub OIDC]: https://docs.github.com/en/actions/concepts/security/about-security-hardening-with-openid-connect#adding-permissions-settings
-[GitHub Actions Environment]: https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/deploy-to-environment
-[Pull Request Target Security]: https://securitylab.github.com/resources/github-actions-preventing-pwn-requests/

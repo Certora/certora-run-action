@@ -10,8 +10,11 @@ env:
 jobs:
   release:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
     steps:
-      - name: Checkout
+      - name: Checkout # zizmor: ignore[artipacked] The next steps push the release branch with these credentials.
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Validate tag
         run: |
@@ -38,9 +41,10 @@ jobs:
 
           echo "tmp_branch=$TMP_BRANCH" >> "$GITHUB_OUTPUT"
       - name: Create PR
+        env:
+          HEAD_BRANCH: ${{ steps.create_branch.outputs.tmp_branch }}
         run: |
-          BASE_BRANCH="$(echo "$TAG" | sed 's/\..*//')"
-          HEAD_BRANCH="${{ steps.create_branch.outputs.tmp_branch }}"
+          BASE_BRANCH="${TAG%%.*}"
           LABEL="release"
           TITLE="Release a new version"
           BODY="Update version branch with the recent changes."

@@ -1,7 +1,17 @@
+requirements*
 /tmp
-emv-*
+/.direnv
+# Prover output of a local run
 .certora_internal/
-.direnv/
+emv-*
+*.tar.gz
+*.zip
+*.whl
+.build_dir
+sec-report.md
+
+/data
+/results
 
 # MacOS
 # General
@@ -30,6 +40,7 @@ Icon
 Network Trash Folder
 Temporary Items
 .apdisk
+
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
@@ -153,6 +164,10 @@ celerybeat.pid
 
 # SageMath parsed files
 *.sage.py
+
+# Credentials
+.netrc
+.netrc.backup
 
 # Environments
 .env
@@ -410,4 +425,3 @@ dist
 .yarn/build-state.yml
 .yarn/install-state.gz
 .pnp.*
-**.idea**

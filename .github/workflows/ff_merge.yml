@@ -1,10 +1,10 @@
 name: Fast-Forward Merge
 on:
+  # zizmor: ignore[dangerous-triggers] Only a comment of an organization member starts the merge (see `if:`).
   issue_comment:
     types: [created]
 
-env:
-  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+permissions: {}
 
 jobs:
   ff_merge:
@@ -18,25 +18,32 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          fetch-depth: 0 # zizmor: ignore[artipacked] The merge step pushes with these credentials.
       - name: Fetch Variables
         id: pr-variables
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.issue.number }}
         run: |
-          echo "PR_HEAD_REF=$(gh pr view '${{ github.event.issue.number }}' --repo '${{ github.repository }}' --json headRefName --jq '.headRefName')" >> "$GITHUB_OUTPUT"
-          echo "PR_BASE_REF=$(gh pr view '${{ github.event.issue.number }}' --repo '${{ github.repository }}' --json baseRefName --jq '.baseRefName')" >> "$GITHUB_OUTPUT"
-          echo "PR_AUTHOR=$(gh pr view '${{ github.event.issue.number }}' --repo '${{ github.repository }}' --json author --jq '.author.id')" >> "$GITHUB_OUTPUT"
+          echo "PR_HEAD_REF=$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json headRefName --jq '.headRefName')" >> "$GITHUB_OUTPUT"
+          echo "PR_BASE_REF=$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json baseRefName --jq '.baseRefName')" >> "$GITHUB_OUTPUT"
       - name: "FF Merge"
+        env:
+          PR_HEAD_REF: ${{ steps.pr-variables.outputs.PR_HEAD_REF }}
+          PR_BASE_REF: ${{ steps.pr-variables.outputs.PR_BASE_REF }}
         run: |
-          git checkout ${{ steps.pr-variables.outputs.PR_HEAD_REF }}
-          git checkout ${{ steps.pr-variables.outputs.PR_BASE_REF }}
-          git merge --ff-only ${{ steps.pr-variables.outputs.PR_HEAD_REF }}
+          git checkout "$PR_HEAD_REF"
+          git checkout "$PR_BASE_REF"
+          git merge --ff-only "$PR_HEAD_REF"
           git push
 
   remove_branch:
     needs: ff_merge
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - name: Checkout
+      - name: Checkout # zizmor: ignore[artipacked] The next step deletes the branch with these credentials.
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Remove branch

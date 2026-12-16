@@ -498,3 +498,13 @@ function callFunctionsWithReceiverAndOwner(env e, method f, uint256 assets, uint
         f(e, args);
     }
 }
+
+// The auto_timeouter_test job needs a rule that times out with smt_timeout 1.
+// 2^19 - 1 is prime, so the assert holds, but the solver must prove that the
+// number has no two factors. That takes about 6 seconds, so a rerun with a
+// longer timeout can still finish it.
+rule timeoutByDesign() {
+    uint128 p; uint128 q;
+    require p > 1 && q > 1;
+    assert to_mathint(p) * q != 524287;
+}

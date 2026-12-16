@@ -1,47 +1,57 @@
 {
-  description = "Certora GitHub Run Action";
+  description = "Certora Run Action";
 
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs";
     flake-utils.url = "github:numtide/flake-utils";
+    flake-compat = {
+      url = "github:edolstra/flake-compat";
+      flake = false;
+    };
   };
 
-  outputs = { nixpkgs, flake-utils, ... }:
-    flake-utils.lib.eachDefaultSystem (system:
+  outputs =
+    {
+      self,
+      nixpkgs,
+      flake-utils,
+      flake-compat,
+      ...
+    }:
+    flake-utils.lib.eachDefaultSystem (
+      system:
       let
-        json-strip-comments-overlay = final: prev: {
-          json-strip-comments =
-            final.callPackage ./nix/json-strip-comments.nix { };
-        };
-
         pkgs = import nixpkgs {
           inherit system;
-
-          overlays = [ json-strip-comments-overlay ];
+          overlays = [ ];
         };
 
-        test_packages = with pkgs; [ action-validator shellcheck ];
-
-        devShell = with pkgs;
+        devShell =
+          with pkgs;
           mkShellNoCC {
-            name = "cert-gh-run-action";
-            packages = [ act jq gh nodejs pre-commit json-strip-comments ]
-              ++ test_packages;
+            name = "certora-run-action-env";
+            packages = [
+              python314
+              uv
+              jq
+              gh
+            ];
 
             nativeBuildInputs = [
-              # set SOURCE_DATE_EPOCH so that we can use python wheels
+              # set SOURCE_DATE_EPOCH so we can use python wheels
               ensureNewerSourcesForZipFilesHook
             ];
 
+            shellHook = ''
+              unset PYTHONPATH
+            '';
           };
-        ciShell = with pkgs;
-          mkShellNoCC {
-            name = "cert-gh-run-action-ci";
-            buildInputs = test_packages;
-          };
-      in {
+      in
+      {
         devShell = devShell;
-        ciShell = ciShell;
-        packages = { dev-shell = devShell.inputDerivation; };
-      });
+        packages = {
+          dev-shell = devShell.inputDerivation;
+        };
+      }
+    );
 }
